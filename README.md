@@ -102,16 +102,18 @@ difficulty balanced, report first-attempt passes and time to validation, and
 review the patches for requirements the tests may miss. Use one independent
 identity per trial when using the occurrence metric.
 
-## Competition evidence (November 1, 2026)
+## Competition evidence
 
-The pinned Docker benchmark exercised **five real Python repositories**: all
-five original suites passed and all five injected regressions failed as expected.
-The local Ollama model completed **one verified guided repair out of five** in
-the [November 1 CI run](https://github.com/AnanthKumar1810/agentforge/actions/runs/41277387572).
-See [the benchmark record](docs/REPOSITORY_BENCHMARK.md) for repositories,
-commits, per-case outcomes, reproduction commands, and larger-repository plans.
-These results support a working, auditable prototype; they do not establish
-general autonomous repair success.
+The [November 22 CI rerun](https://github.com/AnanthKumar1810/agentforge/actions/runs/45000569037)
+verified **four of five guided repairs** on pinned Python repositories using
+`qwen2.5-coder:3b` through Ollama. Each accepted repair changed the target file
+and passed its full maintained test suite in Docker. Boltons produced no
+accepted edit. The [November 1 run](https://github.com/AnanthKumar1810/agentforge/actions/runs/41277387572)
+verified one of five repairs on the same repositories and model.
+
+The guided prompts supply the affected file and expected original fragment.
+See the [benchmark record](docs/REPOSITORY_BENCHMARK.md) for per-case outcomes
+and reproduction commands. This benchmark predates the Flagsmith comparison.
 
 For a short presentation, follow the [competition demo](docs/COMPETITION_DEMO.md).
 

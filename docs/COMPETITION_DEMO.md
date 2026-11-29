@@ -23,17 +23,17 @@ it is quick and reliable on a stage; identify it as a workflow demonstration,
 not a live model-quality result.
 
 For the real-model evidence, open the
-[November 1 benchmark run](https://github.com/AnanthKumar1810/agentforge/actions/runs/41277387572)
-and its `ollama-repair-*` artifacts. The Iniconfig case shows a source-only diff
-and a verified full suite. Four other cases made no accepted edit.
+[November 22 benchmark rerun](https://github.com/AnanthKumar1810/agentforge/actions/runs/45000569037)
+and its `ollama-repair-*` artifacts. More Itertools, ItsDangerous, Iniconfig,
+and MarkupSafe each have a source-only diff and a verified full suite. Boltons
+made no accepted edit.
 
 ## Accurate evidence statement
 
 > We tested the benchmark setup against five pinned, independently maintained
 > Python repositories. Each upstream suite passed, and each injected regression
-> failed as expected. With a local 3B Ollama model, one guided repair passed its
-> full suite in Docker. We are improving the edit workflow and expanding the
-> benchmark to larger repositories with measured repeatability.
+> failed as expected. With `qwen2.5-coder:3b` in Ollama, four of five guided
+> repairs passed their full suites in Docker in the November 22 rerun.
 
 The [benchmark record](REPOSITORY_BENCHMARK.md) lists commits and outcomes.
 Do not describe the five preflight successes as five model repairs. The repair
