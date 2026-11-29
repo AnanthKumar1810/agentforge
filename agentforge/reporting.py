@@ -25,6 +25,14 @@ def write_reports(report: RunReport, output_dir: Path) -> dict[str, str]:
             f"- Assignment source: {assignment['source']}",
             f"- Flagsmith experiment ID: {assignment['experiment_id'] or 'none'}",
         ]
+        if assignment.get("baseline_status") is not None:
+            lines += [
+                f"- Baseline validation: {assignment['baseline_status']} "
+                f"(pytest exit {assignment['baseline_pytest_exit_code']})",
+                f"- Exposure queued: {'yes' if assignment['exposure_queued'] else 'no'}",
+            ]
+        if assignment.get("first_attempt_seconds") is not None:
+            lines.append(f"- Time to first validation: {assignment['first_attempt_seconds']:.3f}s")
     lines += [
         "", "## Request", "", report.request,
         "", "## Plan", "", report.plan or "(No plan output)", "", "## Validation", "",

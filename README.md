@@ -16,8 +16,12 @@ The two variants share the same validator, protected-file checks, repair
 budget, and review. The experiment asks whether a Supervisor plan changes the
 share of participants whose initial patch passes maintained tests. Flagsmith
 assigns the variant, and AgentForge writes the assignment and its source into
-the run report. An exposed run emits `agentforge_first_pass_verified` only when
-attempt zero reaches `verified`.
+the run report. To qualify for exposure, a separate copy of the starting
+repository must run its maintained pytest suite and return a failing test
+(exit code 1). Already-green suites, missing tests, and pytest collection errors
+stay outside the measured cohort. An exposed run emits `agentforge_first_pass_verified`
+only when attempt zero contains a patch and the full maintained suite passes.
+This adds one baseline test run to each assigned experiment repair.
 
 ### Setup
 
@@ -82,7 +86,21 @@ uses a hashed, randomly generated identity for allocation, exposure, and
 conversion. Prompts, paths, diffs, tests, and API tokens stay out of Flagsmith
 events. A disabled flag, missing value, invalid value, or failed lookup falls
 back to the Supervisor plan. In an experiment, outcomes are aggregated by
-identity, so use a fresh identity for each independent scripted trial.
+identity, so use a fresh identity for each independent scripted trial. Use
+a fresh experiment when comparing the updated eligibility rules with earlier
+runs. Reports show the baseline pytest exit code, whether an exposure was
+queued, and time from planning to the first validation result. Queuing does not
+confirm warehouse delivery.
+
+### Evaluate real repair quality
+
+The demo proves allocation, validation, and event ingestion with scripted
+model responses. It cannot estimate model quality. A comparison with a real
+model should run both variants on the same held-out tasks with fresh
+workspaces, a pinned model, and the same test and repair budgets. Keep task
+difficulty balanced, report first-attempt passes and time to validation, and
+review the patches for requirements the tests may miss. Use one independent
+identity per trial when using the occurrence metric.
 
 ## Competition evidence (November 1, 2026)
 

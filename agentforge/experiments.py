@@ -52,6 +52,9 @@ class PlanningExperiment:
         self.client: Flagsmith | None = None
 
     def resolve(self) -> PlanningAssignment:
+        if self.settings.flagsmith_api_url and not self.settings.flagsmith_events_api_url:
+            logger.warning("Set FLAGSMITH_EVENTS_API_URL when overriding FLAGSMITH_API_URL")
+            return PlanningAssignment(source="flagsmith_fallback")
         try:
             self.client = Flagsmith(
                 environment_key=self.settings.flagsmith_environment_key,

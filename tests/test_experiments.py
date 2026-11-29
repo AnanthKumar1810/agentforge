@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import shutil
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,19 +19,24 @@ FIXTURE = Path(__file__).resolve().parents[1] / "examples" / "repair_target"
 
 
 @pytest.mark.parametrize(
-    ("value", "enabled", "enrolled", "first_pass", "strategy", "source", "expected_events"),
+    ("value", "enabled", "enrolled", "scenario", "strategy", "source", "expected_events"),
     [
-        ("control", True, True, True, "control", "flagsmith", ["$flag_exposure", FIRST_PASS_EVENT]),
-        ("direct", True, True, True, "direct", "flagsmith", ["$flag_exposure", FIRST_PASS_EVENT]),
-        ("direct", True, True, False, "direct", "flagsmith", ["$flag_exposure"]),
-        ("direct", True, False, True, "direct", "flagsmith", []),
-        ("direct", False, False, True, "control", "flagsmith_disabled", []),
-        ("unknown", True, True, True, "control", "flagsmith_fallback", []),
-        (None, True, True, True, "control", "flagsmith_fallback", []),
+        ("control", True, True, "fixed", "control", "flagsmith",
+         ["$flag_exposure", FIRST_PASS_EVENT]),
+        ("direct", True, True, "fixed", "direct", "flagsmith",
+         ["$flag_exposure", FIRST_PASS_EVENT]),
+        ("direct", True, True, "retry", "direct", "flagsmith", ["$flag_exposure"]),
+        ("direct", True, True, "new_test", "direct", "flagsmith", ["$flag_exposure"]),
+        ("direct", True, True, "already_green", "direct", "flagsmith", []),
+        ("direct", True, True, "missing_tests", "direct", "flagsmith", []),
+        ("direct", True, False, "fixed", "direct", "flagsmith", []),
+        ("direct", False, False, "fixed", "control", "flagsmith_disabled", []),
+        ("unknown", True, True, "fixed", "control", "flagsmith_fallback", []),
+        (None, True, True, "fixed", "control", "flagsmith_fallback", []),
     ],
 )
 def test_planning_run(
-    tmp_path, monkeypatch, value, enabled, enrolled, first_pass, strategy, source, expected_events,
+    tmp_path, monkeypatch, value, enabled, enrolled, scenario, strategy, source, expected_events,
 ):
     requests, events = [], []
 
@@ -68,14 +74,24 @@ def test_planning_run(
     async def scripted_agent(name, instructions, prompt, *, tools, model):
         roles.append(name)
         if name == "Developer":
-            result = 2 if first_pass or roles.count(name) == 2 else 1
+            result = 1 if scenario == "retry" and roles.count(name) == 1 else 2
             tools[0].write_text("sample.py", f"def value():\n    return {result}\n")
+            if scenario == "new_test":
+                tools[0].write_text("test_added.py", "def test_new(): assert True\n")
+        if name == "Supervisor":
+            assert "Repository paths" in prompt and "sample.py" in prompt
         return f"Completed {name}"
 
     monkeypatch.setattr("agentforge.engine.build_workspace_tools", lambda workspace: [workspace])
     identity = uuid4().hex
     subject = experiment_subject(identity)
-    settings = Settings("scripted", tmp_path, 1, 15, 5000, "unused", validator="local")
+    settings = Settings("scripted", tmp_path / "data", 1, 15, 5000, "unused", validator="local")
+    fixture = tmp_path / "fixture"
+    shutil.copytree(FIXTURE, fixture)
+    if scenario == "already_green":
+        (fixture / "sample.py").write_text("def value():\n    return 2\n")
+    if scenario == "missing_tests":
+        shutil.rmtree(fixture / "tests")
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         base_url = f"http://127.0.0.1:{server.server_port}/api/"
         worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
@@ -86,7 +102,7 @@ def test_planning_run(
                         flagsmith_api_url=base_url + "v1/", flagsmith_events_api_url=base_url),
                 agent_call=scripted_agent,
             ).run(
-                "Fix sample.value()", source_repo=str(FIXTURE),
+                "Fix sample.value()", source_repo=str(fixture),
                 allow_local_execution=True, experiment_identity=identity,
             ))
         finally:
@@ -94,12 +110,27 @@ def test_planning_run(
             worker.join()
 
     assert requests == [{"identifier": subject, "traits": [], "transient": True}]
-    assert report.status == "passed", report.error or report.validation.issues
-    assert report.repair_rounds == (0 if first_pass else 1)
+    expected_status = {"new_test": "error", "missing_tests": "unverified"}
+    assert report.status == expected_status.get(scenario, "passed"), report.error or report.validation.issues
+    assert report.repair_rounds == int(scenario == "retry")
     assert ("Supervisor" in roles) == (strategy == "control")
-    assert roles[-1] == "Reviewer"
-    assert report.metadata["planning_experiment"]["strategy"] == strategy
-    assert report.metadata["planning_experiment"]["source"] == source
+    assert roles[-1] == ("Developer" if scenario == "new_test" else "Reviewer")
+    assignment = report.metadata["planning_experiment"]
+    assert assignment["strategy"] == strategy
+    assert assignment["source"] == source
+    assert assignment["exposure_queued"] is bool(expected_events)
+    if scenario == "new_test":
+        assert "Protected test" in report.error
+        assert assignment["first_attempt_seconds"] is None
+    else:
+        assert assignment["first_attempt_seconds"] >= 0
+    if scenario == "already_green":
+        assert assignment["baseline_status"] == "verified"
+        assert assignment["baseline_pytest_exit_code"] == 0
+    if scenario == "missing_tests":
+        assert assignment["baseline_status"] == "syntax_only"
+    if expected_events:
+        assert assignment["baseline_pytest_exit_code"] == 1
     assert identity not in report.model_dump_json() and subject not in report.model_dump_json()
     assert [event["event"] for event in events] == expected_events
     assert all(event["identifier"] == subject for event in events)

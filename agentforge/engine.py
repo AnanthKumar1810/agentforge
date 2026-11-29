@@ -5,6 +5,9 @@ import asyncio
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+from time import monotonic
 import uuid
 
 from agentforge.agents import build_workspace_tools, run_agent
@@ -33,6 +36,16 @@ TESTER = "Interpret the deterministic validation evidence, rank likely causes, a
 REVIEWER = ("Review request, plan, change summary, and validation evidence. "
             "The deterministic validation status is authoritative. Never claim tests passed if status is failed or unverified. "
             "Separate verified facts from assumptions; flag correctness, security, and missing-test risks.")
+
+
+def _check_repair_baseline(workspace: Path, settings: Settings) -> ValidationSummary:
+    # Some maintained tests write files. Keep those effects out of the repair workspace.
+    with TemporaryDirectory(prefix="baseline-", dir=workspace.parent) as temporary:
+        copy = Path(temporary) / "source"
+        shutil.copytree(workspace, copy)
+        return validate_workspace(
+            copy, timeout_seconds=settings.validation_timeout_seconds, runner=settings.validator,
+        )
 
 
 class AgentForgeEngine:
@@ -66,6 +79,9 @@ class AgentForgeEngine:
         assignment = PlanningAssignment()
         experiment = None
         exposed = False
+        baseline_check = None
+        baseline_pytest_exit_code = None
+        first_attempt_seconds = None
 
         run_id = uuid.uuid4().hex
         started = datetime.now(timezone.utc)
@@ -91,11 +107,24 @@ class AgentForgeEngine:
             ):
                 experiment = PlanningExperiment(self.settings, subject)
                 assignment = await asyncio.to_thread(experiment.resolve)
-                exposed = experiment.expose(assignment)
+                if assignment.experiment_id is not None:
+                    baseline_check = await asyncio.to_thread(
+                        _check_repair_baseline, workspace_path, self.settings,
+                    )
+                    baseline_pytest_exit_code = next((
+                        check.exit_code for check in baseline_check.checks if check.name == "pytest"
+                    ), None)
+                    if baseline_pytest_exit_code == 1:
+                        exposed = experiment.expose(assignment)
+            attempt_started = monotonic()
             if fast_mode or assignment.strategy == DIRECT:
                 plan = "Direct repair: apply the requested change and run maintained tests."
             else:
-                plan = await self._ask("Supervisor", SUPERVISOR, f"User request:\n{request}")
+                planning_prompt = f"User request:\n{request}"
+                if baseline:
+                    paths = "\n".join(sorted(baseline)[:40])[:2400]
+                    planning_prompt += f"\n\nRepository paths (partial inventory):\n{paths}"
+                plan = await self._ask("Supervisor", SUPERVISOR, planning_prompt)
             if use_crewai:
                 optional_context["crewai_plan"] = await run_crewai_planning(request, self.settings.model)
             if use_beeai:
@@ -103,7 +132,9 @@ class AgentForgeEngine:
             tools = [workspace] if self.settings.provider == "ollama" and self.agent_call is run_agent else build_workspace_tools(workspace)
             changes_summary = await self._ask(
                 "Developer", DEVELOPER,
-                f"USER REQUEST\n{request}\n\nPLAN\n{plan}\n\nOPTIONAL CONTEXT\n{optional_context or '(none)'}\n\nImplement the task. Inspect existing files before replacing them; add tests where practical.",
+                f"USER REQUEST\n{request}\n\nPLAN\n{plan}\n\nOPTIONAL CONTEXT\n{optional_context or '(none)'}"
+                "\n\nInspect existing files before editing them. Implement the task and preserve tests "
+                "and test configuration.",
                 tools=tools,
             )
             for attempt in range(repair_limit + 1):
@@ -125,6 +156,8 @@ class AgentForgeEngine:
                 else:
                     selected = select_tests(workspace_path, changed, test_manifest)
                     validation = validate_workspace(workspace_path, timeout_seconds=self.settings.validation_timeout_seconds, selected_tests=selected, runner=self.settings.validator)
+                if attempt == 0:
+                    first_attempt_seconds = round(monotonic() - attempt_started, 3)
                 diffs = {}
                 for path in changed:
                     old = baseline.get(path, b"").decode("utf-8", "replace").splitlines(keepends=True)
@@ -163,7 +196,8 @@ class AgentForgeEngine:
         finally:
             if experiment is not None:
                 first_pass_verified = (
-                    exposed and bool(attempts) and attempts[0]["validation"]["status"] == "verified"
+                    exposed and bool(attempts) and bool(attempts[0]["changed_files"])
+                    and attempts[0]["validation"]["status"] == "verified"
                 )
                 await asyncio.to_thread(experiment.finish, first_pass_verified)
 
@@ -181,6 +215,10 @@ class AgentForgeEngine:
                 "strategy": assignment.strategy,
                 "source": assignment.source,
                 "experiment_id": assignment.experiment_id,
+                "baseline_status": baseline_check.status if baseline_check is not None else None,
+                "baseline_pytest_exit_code": baseline_pytest_exit_code,
+                "exposure_queued": exposed,
+                "first_attempt_seconds": first_attempt_seconds,
             }
         report.artifacts = write_reports(report, output_dir)
         return report
