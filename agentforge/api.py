@@ -8,14 +8,16 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Header, Depends
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field, field_validator
 from agentforge.engine import AgentForgeEngine
 from agentforge.experiments import experiment_subject
 from agentforge.config import Settings
 from agentforge.models import RunReport
+from agentforge.judge_presets import PRESETS, render_options
 
 app = FastAPI(title="AgentForge", version="0.1.0", description="Controlled multi-agent software engineering prototype")
+_judge_options = render_options(PRESETS)
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agentforge-job")
 _jobs: dict[str, dict] = {}
 _job_lock = Lock()
@@ -32,8 +34,9 @@ def _report_path(run_id: str) -> Path | None:
 
 
 @app.get("/", include_in_schema=False)
-def dashboard() -> FileResponse:
-    return FileResponse(Path(__file__).parent / "static" / "index.html")
+def dashboard() -> HTMLResponse:
+    template = (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    return HTMLResponse(template.replace("<!-- judge-options -->", _judge_options))
 
 class RunRequest(BaseModel):
     request: str = Field(min_length=1, max_length=20_000)

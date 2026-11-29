@@ -17,3 +17,9 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: pip install -e ".[dev]"
       - run: pytest -q
+      - name: Check dashboard judge-case submissions in Chromium
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python tests/browser_judge_presets.py
