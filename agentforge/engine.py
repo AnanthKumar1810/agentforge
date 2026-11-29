@@ -1,6 +1,7 @@
 """Deterministic build, validate, bounded repair, review, and report lifecycle."""
 
 from __future__ import annotations
+import asyncio
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 from pathlib import Path
@@ -8,6 +9,9 @@ import uuid
 
 from agentforge.agents import build_workspace_tools, run_agent
 from agentforge.config import Settings
+from agentforge.experiments import (
+    DIRECT, PLANNING_FLAG, PlanningAssignment, PlanningExperiment, experiment_subject,
+)
 from agentforge.integrations import run_beeai_risk_review, run_crewai_planning
 from agentforge.models import RunReport, ValidationSummary
 from agentforge.reporting import write_reports
@@ -48,6 +52,7 @@ class AgentForgeEngine:
         test_manifest: str | None = None, generate_tests: bool = False,
         allow_local_execution: bool = False,
         fast_mode: bool = False,
+        experiment_identity: str | None = None,
     ) -> RunReport:
         if not request or not request.strip():
             raise ValueError("request cannot be empty")
@@ -56,6 +61,11 @@ class AgentForgeEngine:
         repair_limit = self.settings.max_repair_rounds if max_repair_rounds is None else max_repair_rounds
         if not isinstance(repair_limit, int) or not 0 <= repair_limit <= 5:
             raise ValueError("max_repair_rounds must be an integer from 0 to 5")
+
+        subject = experiment_subject(experiment_identity) if experiment_identity is not None else None
+        assignment = PlanningAssignment()
+        experiment = None
+        exposed = False
 
         run_id = uuid.uuid4().hex
         started = datetime.now(timezone.utc)
@@ -75,8 +85,17 @@ class AgentForgeEngine:
             if source_repo:
                 optional_context.update(import_source(source_repo, workspace_path))
             baseline = snapshot_bytes(workspace_path)
-            plan = ("Direct repair: apply the requested change and run maintained tests."
-                    if fast_mode else await self._ask("Supervisor", SUPERVISOR, f"User request:\n{request}"))
+            if (
+                subject and self.settings.flagsmith_environment_key
+                and source_repo and allow_local_execution and not fast_mode
+            ):
+                experiment = PlanningExperiment(self.settings, subject)
+                assignment = await asyncio.to_thread(experiment.resolve)
+                exposed = experiment.expose(assignment)
+            if fast_mode or assignment.strategy == DIRECT:
+                plan = "Direct repair: apply the requested change and run maintained tests."
+            else:
+                plan = await self._ask("Supervisor", SUPERVISOR, f"User request:\n{request}")
             if use_crewai:
                 optional_context["crewai_plan"] = await run_crewai_planning(request, self.settings.model)
             if use_beeai:
@@ -141,6 +160,12 @@ class AgentForgeEngine:
             ))
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
+        finally:
+            if experiment is not None:
+                first_pass_verified = (
+                    exposed and bool(attempts) and attempts[0]["validation"]["status"] == "verified"
+                )
+                await asyncio.to_thread(experiment.finish, first_pass_verified)
 
         status = "error" if error else ("passed" if validation.status == "verified" else "unverified" if validation.status == "syntax_only" else "failed")
         report = RunReport(
@@ -150,6 +175,13 @@ class AgentForgeEngine:
             repair_rounds=repair_rounds, attempts=attempts, tester_notes=tester_notes, review=review, error=error,
             metadata={"model": self.settings.model, "provider": self.settings.provider, "validator": self.settings.validator, "max_repair_rounds": repair_limit, "change_summary": changes_summary, "allow_local_execution": allow_local_execution, "fast_mode": fast_mode},
         )
+        if experiment is not None:
+            report.metadata["planning_experiment"] = {
+                "flag": PLANNING_FLAG,
+                "strategy": assignment.strategy,
+                "source": assignment.source,
+                "experiment_id": assignment.experiment_id,
+            }
         report.artifacts = write_reports(report, output_dir)
         return report
 

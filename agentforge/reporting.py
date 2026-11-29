@@ -16,7 +16,17 @@ def write_reports(report: RunReport, output_dir: Path) -> dict[str, str]:
         "# AgentForge run report", "", f"- Run ID: {report.run_id}",
         f"- Status: {report.status}", f"- Started: {report.started_at.isoformat()}",
         f"- Finished: {report.finished_at.isoformat()}", f"- Workspace: {report.workspace}",
-        f"- Repair rounds: {report.repair_rounds}", "", "## Request", "", report.request,
+        f"- Repair rounds: {report.repair_rounds}",
+    ]
+    if assignment := report.metadata.get("planning_experiment"):
+        lines += [
+            f"- Planning flag: {assignment['flag']}",
+            f"- Planning strategy: {assignment['strategy']}",
+            f"- Assignment source: {assignment['source']}",
+            f"- Flagsmith experiment ID: {assignment['experiment_id'] or 'none'}",
+        ]
+    lines += [
+        "", "## Request", "", report.request,
         "", "## Plan", "", report.plan or "(No plan output)", "", "## Validation", "",
         f"Overall result: {report.validation.status.upper()} ({'checks passed' if report.validation.passed else 'acceptance not established'})", "",
     ]

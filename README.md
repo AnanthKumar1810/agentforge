@@ -2,6 +2,88 @@
 
 AgentForge is a reference implementation of an agentic software-engineering system. It deliberately combines deterministic orchestration with specialized AI agents instead of turning the entire application into one uncontrolled autonomous loop.
 
+## Toggle Wars · Flagsmith repair planning experiment
+
+AgentForge uses Flagsmith to decide how an opted-in repair starts. The
+`agentforge_repair_planning` multivariate flag serves one of two values.
+
+| Flag value | What AgentForge does |
+| --- | --- |
+| `control` | Ask the Supervisor to plan the repair, then pass the plan to the Developer. |
+| `direct` | Start with the Developer and a fixed instruction to make the repair and run maintained tests. |
+
+The two variants share the same validator, protected-file checks, repair
+budget, and review. The experiment asks whether a Supervisor plan changes the
+share of participants whose initial patch passes maintained tests. Flagsmith
+assigns the variant, and AgentForge writes the assignment and its source into
+the run report. An exposed run emits `agentforge_first_pass_verified` only when
+attempt zero reaches `verified`.
+
+### Setup
+
+1. Install AgentForge and the test runner with Python 3.11–3.13.
+
+   ```bash
+   git clone https://github.com/AnanthKumar1810/agentforge.git
+   cd agentforge
+   git switch toggle-wars/flagsmith-planning
+   python -m venv .venv
+   source .venv/bin/activate
+   pip install -e '.[dev]'
+   ```
+
+2. In a dedicated Flagsmith demo environment, enable a
+   [warehouse](https://docs.flagsmith.com/experimentation/connect-a-warehouse).
+   Create the enabled multivariate string flag `agentforge_repair_planning`.
+   Use `control` as its default and add one variation with both value and key
+   `direct`. Leave the variation's normal rollout weight at 0%.
+3. Create an **Occurrence** metric with event `agentforge_first_pass_verified`
+   and direction **Increase**. Create an experiment on the flag with that
+   metric, 100% participation and a 50% allocation to `direct`. The remaining
+   50% receives `control`. Then start the experiment.
+4. Configure the SDK with the environment evaluation key. Set both URLs only
+   for a self-hosted installation and point them at that installation.
+
+   ```bash
+   export FLAGSMITH_ENVIRONMENT_KEY='<environment-evaluation-key>'
+   # Self-hosted example
+   # export FLAGSMITH_API_URL='http://localhost:8000/api/v1/'
+   # export FLAGSMITH_EVENTS_API_URL='http://localhost:8000/api/'
+   ```
+
+### Run the demo
+
+[Watch the 52-second working demo](docs/AgentForge_Toggle_Wars_Demo.mp4).
+
+```bash
+python -m examples.demo_flagsmith
+```
+
+This fixture uses scripted model responses, AgentForge's real repair engine
+and pytest validator, and your live Flagsmith environment. It prints the
+assigned strategy, model roles, validation status, and report location.
+Each invocation generates a fresh demo identity unless you pass
+`--identity <uuid-v4-hex>`. Reuse an identity to verify stable allocation.
+The demo creates synthetic experiment traffic, so use a dedicated environment.
+Give the warehouse time to ingest the events, then refresh the results in
+Flagsmith. A few fixture runs show the wiring and cannot establish a winner.
+
+For a regular repair, configure a model and validator as described below.
+In the dashboard, load the configuration with your API token and select
+**Join the planning experiment**. In the CLI, pass
+`--experiment-identity <uuid-v4-hex>`, `--source-repo`, and
+`--allow-local-execution`. The authenticated `POST /runs` and `POST /jobs`
+endpoints accept `experiment_identity` alongside the same source and
+execution options. Generate a stable CLI identity with
+`python -c 'import uuid; print(uuid.uuid4().hex)'`.
+
+Flag evaluation happens once after the repository is imported. AgentForge
+uses a hashed, randomly generated identity for allocation, exposure, and
+conversion. Prompts, paths, diffs, tests, and API tokens stay out of Flagsmith
+events. A disabled flag, missing value, invalid value, or failed lookup falls
+back to the Supervisor plan. In an experiment, outcomes are aggregated by
+identity, so use a fresh identity for each independent scripted trial.
+
 ## Competition evidence (November 1, 2026)
 
 The pinned Docker benchmark exercised **five real Python repositories**: all

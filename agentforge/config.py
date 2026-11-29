@@ -36,6 +36,9 @@ class Settings:
     provider: str = "openai"
     ollama_base_url: str = "http://127.0.0.1:11434/v1/"
     validator: str = "docker"
+    flagsmith_environment_key: str = ""
+    flagsmith_api_url: str | None = None
+    flagsmith_events_api_url: str | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -65,6 +68,9 @@ class Settings:
             provider=provider,
             ollama_base_url=base_url,
             validator=validator,
+            flagsmith_environment_key=os.getenv("FLAGSMITH_ENVIRONMENT_KEY", "").strip(),
+            flagsmith_api_url=os.getenv("FLAGSMITH_API_URL", "").strip() or None,
+            flagsmith_events_api_url=os.getenv("FLAGSMITH_EVENTS_API_URL", "").strip() or None,
         )
 
 

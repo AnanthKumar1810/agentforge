@@ -9,8 +9,9 @@ from threading import Lock
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Header, Depends
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from agentforge.engine import AgentForgeEngine
+from agentforge.experiments import experiment_subject
 from agentforge.config import Settings
 from agentforge.models import RunReport
 
@@ -44,6 +45,14 @@ class RunRequest(BaseModel):
     use_beeai: bool = False
     max_repair_rounds: int | None = Field(default=None, ge=0, le=5)
     fast_mode: bool = False
+    experiment_identity: str | None = Field(default=None, min_length=32, max_length=32)
+
+    @field_validator("experiment_identity")
+    @classmethod
+    def validate_experiment_identity(cls, value: str | None) -> str | None:
+        if value is not None:
+            experiment_subject(value)
+        return value
 
 @app.get("/health")
 async def health() -> dict[str, str]:
@@ -63,7 +72,8 @@ def require_token(authorization: str | None = Header(default=None)) -> None:
 def configuration() -> dict:
     settings = Settings.from_env()
     return {"provider": settings.provider, "model": settings.model,
-            "validator": settings.validator}
+            "validator": settings.validator,
+            "planning_experiment_configured": bool(settings.flagsmith_environment_key)}
 
 
 def _run_job(job_id: str, payload: RunRequest) -> None:
@@ -74,7 +84,8 @@ def _run_job(job_id: str, payload: RunRequest) -> None:
             payload.request, use_crewai=payload.use_crewai, use_beeai=payload.use_beeai,
             max_repair_rounds=payload.max_repair_rounds, source_repo=payload.source_repo,
             test_manifest=payload.test_manifest, generate_tests=payload.generate_tests,
-            allow_local_execution=payload.allow_local_execution, fast_mode=payload.fast_mode))
+            allow_local_execution=payload.allow_local_execution, fast_mode=payload.fast_mode,
+            experiment_identity=payload.experiment_identity))
         with _job_lock:
             _jobs[job_id] = {"status": "completed", "report": report.model_dump(mode="json")}
     except Exception as exc:
@@ -106,7 +117,7 @@ def job_status(job_id: str) -> dict:
 @app.post("/runs", response_model=RunReport, dependencies=[Depends(require_token)])
 async def create_run(payload: RunRequest) -> RunReport:
     try:
-        return await AgentForgeEngine().run(payload.request, use_crewai=payload.use_crewai, use_beeai=payload.use_beeai, max_repair_rounds=payload.max_repair_rounds, source_repo=payload.source_repo, test_manifest=payload.test_manifest, generate_tests=payload.generate_tests, allow_local_execution=payload.allow_local_execution, fast_mode=payload.fast_mode)
+        return await AgentForgeEngine().run(payload.request, use_crewai=payload.use_crewai, use_beeai=payload.use_beeai, max_repair_rounds=payload.max_repair_rounds, source_repo=payload.source_repo, test_manifest=payload.test_manifest, generate_tests=payload.generate_tests, allow_local_execution=payload.allow_local_execution, fast_mode=payload.fast_mode, experiment_identity=payload.experiment_identity)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
