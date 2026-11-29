@@ -18,7 +18,8 @@ def test_valid_python_compiles(tmp_path: Path) -> None:
     result = validate_workspace(root, timeout_seconds=10)
     check = next(check for check in result.checks if check.name == "python-syntax")
     assert check.passed
-    assert result.status == "syntax_only"
+    assert result.status == "unverified"
+    assert result.checks[-1].exit_code == 5
 
 
 def test_syntax_failure_skips_test_execution(tmp_path: Path) -> None:
@@ -151,3 +152,55 @@ def test_docker_passes_junit_through_a_separate_mount(tmp_path: Path, monkeypatc
     result = validate_workspace(root, runner="docker", evidence_dir=tmp_path / "evidence")
     assert result.status == "verified"
     assert Path(result.checks[-1].evidence_path).is_file()
+
+
+def test_top_level_return_fails_before_pytest_collection(tmp_path: Path) -> None:
+    (tmp_path / "broken.py").write_text("return 42\n", encoding="utf-8")
+    marker = tmp_path / "collected"
+    (tmp_path / "test_unrelated.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).touch()\ndef test_other(): assert True\n",
+        encoding="utf-8",
+    )
+    result = validate_workspace(tmp_path)
+    assert result.status == "failed"
+    assert [check.name for check in result.checks] == ["python-syntax"]
+    assert "broken.py" in result.reason and "line 1" in result.reason
+    assert "'return' outside function" in result.reason
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(("expected", "status"), [(2, "verified"), (3, "failed")])
+@pytest.mark.parametrize(("config_file", "config"), [
+    ("pytest.ini", "[pytest]\npython_files = check_*.py\ntestpaths = checks\n"),
+    ("pyproject.toml", '[tool.pytest.ini_options]\npython_files = ["check_*.py"]\ntestpaths = ["checks"]\n'),
+    ("setup.cfg", "[tool:pytest]\npython_files = check_*.py\ntestpaths = checks\n"),
+])
+def test_respects_pytest_discovery(tmp_path: Path, expected, status, config_file, config) -> None:
+    (tmp_path / config_file).write_text(config, encoding="utf-8")
+    checks = tmp_path / "checks"
+    checks.mkdir()
+    (checks / "check_rounding.py").write_text(
+        f"def test_rounding(): assert round(2.4) == {expected}\n", encoding="utf-8",
+    )
+    (tmp_path / "check_outside_testpaths.py").write_text(
+        "def test_unselected(): assert False\n", encoding="utf-8",
+    )
+    result = validate_workspace(tmp_path)
+    assert result.status == status
+    outcomes = result.checks[-1].test_outcomes
+    assert (outcomes.passed, outcomes.failed) == ((1, 0) if expected == 2 else (0, 1))
+
+
+def test_selected_custom_check_cannot_hide_a_failing_full_suite(tmp_path: Path) -> None:
+    (tmp_path / "pytest.ini").write_text(
+        "[pytest]\npython_files = check_*.py\ntestpaths = tests\n", encoding="utf-8",
+    )
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "check_one.py").write_text("def test_one(): assert True\n", encoding="utf-8")
+    (tests / "check_two.py").write_text("def test_two(): assert False\n", encoding="utf-8")
+    result = validate_workspace(tmp_path, selected_tests=["tests/check_one.py"])
+    assert result.status == "failed"
+    assert [(c.name, c.passed) for c in result.checks] == [
+        ("python-syntax", True), ("pytest", True), ("pytest-full", False),
+    ]

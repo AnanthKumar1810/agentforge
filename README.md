@@ -167,8 +167,8 @@ User / API / A2A
           +--> Developer (OpenAI Agents SDK + file tools)
           |
           +--> Deterministic Validator
-          |       | compileall
-          |       + pytest when tests are present
+          |       | compile Python source without executing it
+          |       + pytest with repository-defined discovery
           |
           +--> Tester (OpenAI Agents SDK)
           |       |

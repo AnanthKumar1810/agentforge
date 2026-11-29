@@ -151,7 +151,8 @@ def test_planning_run(
         assert assignment["baseline_status"] == "verified"
         assert assignment["baseline_pytest_exit_code"] == 0
     if scenario == "missing_tests":
-        assert assignment["baseline_status"] == "syntax_only"
+        assert assignment["baseline_status"] == "unverified"
+        assert assignment["baseline_pytest_exit_code"] == 5
     if expected_events:
         assert assignment["baseline_pytest_exit_code"] == 1
     assert identity not in report.model_dump_json() and subject not in report.model_dump_json()

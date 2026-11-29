@@ -18,6 +18,23 @@ from agentforge.models import TestOutcomes, ValidationCheck, ValidationSummary
 MAX_OUTPUT_CHARS = 12_000
 MAX_JUNIT_BYTES = 8 * 1024 * 1024
 
+# The same program runs locally and inside the read-only validator container.
+# Compiling bytes respects Python source encoding declarations and writes no .pyc.
+COMPILE_WORKSPACE = """\
+from pathlib import Path
+import sys
+
+try:
+    for path in Path(".").rglob("*.py"):
+        compile(path.read_bytes(), str(path), "exec", dont_inherit=True)
+except SyntaxError as exc:
+    print(f"{exc.filename}, line {exc.lineno}: {type(exc).__name__}: {exc.msg}", file=sys.stderr)
+    sys.exit(1)
+except OSError as exc:
+    print(exc, file=sys.stderr)
+    sys.exit(2)
+"""
+
 
 def _safe_env(workspace: Path) -> dict[str, str]:
     allowed = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE")
@@ -221,7 +238,7 @@ def validate_workspace(workspace: Path, *, timeout_seconds: int = 90,
         raise ValueError("runner must be local or docker")
     root = workspace.resolve()
     started = time.monotonic()
-    syntax = ["-c", "import ast,pathlib; [ast.parse(p.read_text(encoding='utf-8'), filename=str(p)) for p in pathlib.Path('.').rglob('*.py')]"]
+    syntax = ["-c", COMPILE_WORKSPACE]
     if runner == "docker":
         command, container = _docker_command(root, syntax)
         syntax_check = _run_check("python-syntax", command, root, timeout_seconds, container_name=container)
@@ -231,16 +248,19 @@ def validate_workspace(workspace: Path, *, timeout_seconds: int = 90,
     targets: list[str] = []
     if not syntax_check.passed:
         status = "failed" if syntax_check.exit_code == 1 else "error"
-        reason = "Syntax check failed; pytest was skipped."
-    elif not any(root.rglob("test_*.py")) and not any(root.rglob("*_test.py")):
-        status, reason = "syntax_only", "No test files found; pytest was skipped."
+        detail = syntax_check.output.strip().splitlines()
+        reason = "Python compilation failed." if status == "failed" else "Could not complete Python compilation."
+        if detail:
+            reason += " " + detail[-1]
+        syntax_check.reason = reason
     else:
-        targets = selected_tests or ["."]
+        # Omitting positional paths lets pytest apply the repository's testpaths.
+        targets = selected_tests or []
         if evidence_dir is not None:
             evidence_dir.mkdir(parents=True, exist_ok=True)
         results = [_run_pytest("pytest", root, targets, timeout_seconds, runner, evidence_dir)]
         if selected_tests and results[0][1] != "error":
-            results.append(_run_pytest("pytest-full", root, ["."], timeout_seconds, runner, evidence_dir))
+            results.append(_run_pytest("pytest-full", root, [], timeout_seconds, runner, evidence_dir))
         checks.extend(check for check, _ in results)
         priority = {"verified": 0, "unverified": 1, "failed": 2, "error": 3}
         limiting_check, status = max(results, key=lambda result: priority[result[1]])
@@ -250,8 +270,6 @@ def validate_workspace(workspace: Path, *, timeout_seconds: int = 90,
         f"{check.name}: {check.reason or status} (exit={check.exit_code}): {check.output[-1800:]}"
         for check in checks if not check.passed
     ]
-    if status == "syntax_only":
-        issues.append(reason)
     summary = ValidationSummary(
         passed=status == "verified", checks=checks, issues=issues, status=status, reason=reason,
         selected_tests=targets, duration_seconds=round(time.monotonic() - started, 3),

@@ -8,7 +8,8 @@ from agentforge.validation import validate_workspace
 def test_missing_tests_is_unverified(tmp_path):
     (tmp_path / "code.py").write_text("x = 1")
     result = validate_workspace(tmp_path, timeout_seconds=10)
-    assert result.status == "syntax_only"
+    assert result.status == "unverified"
+    assert result.checks[-1].exit_code == 5
     assert not result.passed
 
 def test_failing_syntax_is_failed(tmp_path):

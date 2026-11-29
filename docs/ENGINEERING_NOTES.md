@@ -7,7 +7,7 @@
 3. Ask the Supervisor for a plan and acceptance criteria.
 4. Optionally run CrewAI planning and/or a BeeAI risk review; these integrations do not receive workspace write tools.
 5. Give the Developer only read, write, and list workspace tools.
-6. Run deterministic `compileall`; run `pytest` if test files exist. Commands are fixed by Python, use `shell=False`, have timeouts, and use a reduced environment.
+6. Compile Python source without executing it, then let pytest collect tests using the repository configuration. Commands are fixed by Python, use `shell=False`, have timeouts, and use a reduced environment.
 7. On validation failure, ask the Tester to interpret captured evidence and give it to the Developer for a bounded repair loop (0–5 rounds).
 8. Ask a Reviewer to assess the evidence and save machine-readable JSON and Markdown reports.
 
