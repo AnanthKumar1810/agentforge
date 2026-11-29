@@ -30,7 +30,7 @@ class ValidationSummary(BaseModel):
     checks: list[ValidationCheck] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)
     duration_seconds: float = 0.0
-    status: Literal["verified", "syntax_only", "unverified", "failed", "error"] = "failed"
+    status: Literal["verified", "syntax_only", "unverified", "verification_invalid", "failed", "error"] = "failed"
     reason: str | None = None
     selected_tests: list[str] = Field(default_factory=list)
 
@@ -38,7 +38,7 @@ class ValidationSummary(BaseModel):
 class RunReport(BaseModel):
     run_id: str
     request: str
-    status: Literal["passed", "unverified", "failed", "error"]
+    status: Literal["passed", "unverified", "verification_invalid", "failed", "error"]
     started_at: datetime
     finished_at: datetime
     workspace: str

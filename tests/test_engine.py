@@ -209,3 +209,24 @@ def test_fast_mode_runs_developer_and_real_validation(tmp_path, monkeypatch):
     assert report.attempts[0]["changed_files"] == ["sample.py"]
     assert "return 0" in (source / "sample.py").read_text()
 
+
+
+def test_ordinary_no_edit_with_passing_unrelated_test_is_verification_invalid(tmp_path: Path):
+    import asyncio
+
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "test_unrelated.py").write_text(
+        "def test_other(): assert 2 + 2 == 4\n", encoding="utf-8",
+    )
+    settings = Settings("scripted", tmp_path / "data", 0, 15, 5000, "unused",
+                        validator="local")
+    report = asyncio.run(AgentForgeEngine(settings, agent_call=fake_agent).run(
+        "Repair invoice rounding", source_repo=str(source), allow_local_execution=True,
+    ))
+    assert report.status == report.validation.status == "verification_invalid"
+    assert not report.validation.passed
+    assert report.attempts[0]["changed_files"] == []
+    assert report.attempts[0]["validation"]["status"] == "verification_invalid"
+    assert report.validation.checks[-1].test_outcomes.passed == 1
+    assert "No source files were changed" in report.validation.reason

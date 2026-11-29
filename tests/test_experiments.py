@@ -30,6 +30,8 @@ FIXTURE = Path(__file__).resolve().parents[1] / "examples" / "repair_target"
         ("direct", True, True, "regression_skipped", "direct", "flagsmith", ["$flag_exposure"]),
         ("direct", True, True, "new_test", "direct", "flagsmith", ["$flag_exposure"]),
         ("direct", True, True, "already_green", "direct", "flagsmith", []),
+        ("direct", True, True, "no_edit", "direct", "flagsmith", []),
+        ("direct", True, True, "reverted", "direct", "flagsmith", []),
         ("direct", True, True, "missing_tests", "direct", "flagsmith", []),
         ("direct", True, False, "fixed", "direct", "flagsmith", []),
         ("direct", False, False, "fixed", "control", "flagsmith_disabled", []),
@@ -75,9 +77,11 @@ def test_planning_run(
 
     async def scripted_agent(name, instructions, prompt, *, tools, model):
         roles.append(name)
-        if name == "Developer":
+        if name == "Developer" and scenario != "no_edit":
             result = 1 if scenario == "retry" and roles.count(name) == 1 else 2
             tools[0].write_text("sample.py", f"def value():\n    return {result}\n")
+            if scenario == "reverted":
+                tools[0].write_text("sample.py", (fixture / "sample.py").read_text(encoding="utf-8"))
             if scenario == "new_test":
                 tools[0].write_text("test_added.py", "def test_new(): assert True\n")
         if name == "Supervisor":
@@ -94,6 +98,10 @@ def test_planning_run(
         (fixture / "sample.py").write_text("def value():\n    return 2\n")
     if scenario == "missing_tests":
         shutil.rmtree(fixture / "tests")
+    if scenario in {"no_edit", "reverted"}:
+        (fixture / "tests" / "test_sample.py").write_text(
+            "def test_unrelated(): assert 2 + 2 == 4\n", encoding="utf-8",
+        )
     if scenario in {"all_skipped", "regression_skipped"}:
         test_path = fixture / "tests" / "test_sample.py"
         test_path.write_text(
@@ -122,9 +130,22 @@ def test_planning_run(
     assert requests == [{"identifier": subject, "traits": [], "transient": True}]
     expected_status = {
         "new_test": "error", "missing_tests": "unverified", "all_skipped": "unverified",
-        "regression_skipped": "unverified",
+        "regression_skipped": "unverified", "already_green": "verification_invalid",
+        "no_edit": "verification_invalid", "reverted": "verification_invalid",
     }
     assert report.status == expected_status.get(scenario, "passed"), report.error or report.validation.issues
+    if scenario in {"already_green", "no_edit", "reverted"}:
+        assert report.attempts[0]["changed_files"] == []
+        assert report.attempts[0]["validation"]["status"] == "verification_invalid"
+        assert report.validation.status == "verification_invalid"
+        assert not report.validation.passed
+        assert report.validation.checks[-1].passed
+        assert report.validation.checks[-1].test_outcomes.passed == 1
+        assert "No source files were changed" in report.validation.reason
+    if scenario == "fixed":
+        assert report.attempts[0]["changed_files"] == ["sample.py"]
+        assert report.validation.status == "verified"
+        assert report.validation.checks[-1].test_outcomes.passed == 1
     assert report.repair_rounds == int(scenario == "retry")
     assert ("Supervisor" in roles) == (strategy == "control")
     assert roles[-1] == ("Developer" if scenario == "new_test" else "Reviewer")

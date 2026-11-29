@@ -168,6 +168,11 @@ class AgentForgeEngine:
                         evidence_dir=output_dir / "validation" / f"attempt-{attempt}",
                         failed_baseline=failed_baseline,
                     )
+                if validation.status == "verified" and not changed:
+                    validation.status = "verification_invalid"
+                    validation.passed = False
+                    validation.reason = "No source files were changed by this repair. Passing tests cannot verify it."
+                    validation.issues.append(validation.reason)
                 if attempt == 0:
                     first_attempt_seconds = round(monotonic() - attempt_started, 3)
                 diffs = {}
@@ -216,6 +221,7 @@ class AgentForgeEngine:
         status = "error" if error else {
             "verified": "passed",
             "syntax_only": "unverified",
+            "verification_invalid": "verification_invalid",
             "unverified": "unverified",
             "failed": "failed",
             "error": "error",
