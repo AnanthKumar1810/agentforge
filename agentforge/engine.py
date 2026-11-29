@@ -38,13 +38,14 @@ REVIEWER = ("Review request, plan, change summary, and validation evidence. "
             "Separate verified facts from assumptions; flag correctness, security, and missing-test risks.")
 
 
-def _check_repair_baseline(workspace: Path, settings: Settings) -> ValidationSummary:
+def _check_repair_baseline(workspace: Path, settings: Settings, evidence_dir: Path) -> ValidationSummary:
     # Some maintained tests write files. Keep those effects out of the repair workspace.
     with TemporaryDirectory(prefix="baseline-", dir=workspace.parent) as temporary:
         copy = Path(temporary) / "source"
         shutil.copytree(workspace, copy)
         return validate_workspace(
             copy, timeout_seconds=settings.validation_timeout_seconds, runner=settings.validator,
+            evidence_dir=evidence_dir,
         )
 
 
@@ -80,8 +81,10 @@ class AgentForgeEngine:
         experiment = None
         exposed = False
         baseline_check = None
+        failed_baseline = None
         baseline_pytest_exit_code = None
         first_attempt_seconds = None
+        first_pass_verified = False
 
         run_id = uuid.uuid4().hex
         started = datetime.now(timezone.utc)
@@ -109,12 +112,13 @@ class AgentForgeEngine:
                 assignment = await asyncio.to_thread(experiment.resolve)
                 if assignment.experiment_id is not None:
                     baseline_check = await asyncio.to_thread(
-                        _check_repair_baseline, workspace_path, self.settings,
+                        _check_repair_baseline, workspace_path, self.settings, output_dir / "validation" / "baseline",
                     )
                     baseline_pytest_exit_code = next((
                         check.exit_code for check in baseline_check.checks if check.name == "pytest"
                     ), None)
-                    if baseline_pytest_exit_code == 1:
+                    if baseline_check.status == "failed" and baseline_pytest_exit_code == 1:
+                        failed_baseline = baseline_check
                         exposed = experiment.expose(assignment)
             attempt_started = monotonic()
             if fast_mode or assignment.strategy == DIRECT:
@@ -148,14 +152,22 @@ class AgentForgeEngine:
                     or Path(path).name.startswith("test_") and path.endswith(".py")
                 )]
                 if protected:
-                    validation = ValidationSummary(passed=False, status="failed", issues=[
-                        "Maintained or protected files changed: " + ", ".join(protected)])
+                    validation = ValidationSummary(passed=False, status="failed",
+                        reason="Maintained or protected files changed.",
+                        issues=["Maintained or protected files changed: " + ", ".join(protected)],
+                    )
                 elif not allow_local_execution:
-                    validation = ValidationSummary(passed=False, status="syntax_only", issues=[
+                    validation = ValidationSummary(passed=False, status="syntax_only",
+                        reason="Test execution was disabled for this run.", issues=[
                         "Code execution disabled. Review the workspace, then rerun with --allow-local-execution only in a trusted or isolated environment."])
                 else:
                     selected = select_tests(workspace_path, changed, test_manifest)
-                    validation = validate_workspace(workspace_path, timeout_seconds=self.settings.validation_timeout_seconds, selected_tests=selected, runner=self.settings.validator)
+                    validation = validate_workspace(
+                        workspace_path, timeout_seconds=self.settings.validation_timeout_seconds,
+                        selected_tests=selected, runner=self.settings.validator,
+                        evidence_dir=output_dir / "validation" / f"attempt-{attempt}",
+                        failed_baseline=failed_baseline,
+                    )
                 if attempt == 0:
                     first_attempt_seconds = round(monotonic() - attempt_started, 3)
                 diffs = {}
@@ -164,7 +176,7 @@ class AgentForgeEngine:
                     new = current.get(path, b"").decode("utf-8", "replace").splitlines(keepends=True)
                     diffs[path] = "".join(difflib.unified_diff(old, new, fromfile="baseline/" + path, tofile="workspace/" + path))[:20000]
                 attempts.append({"round": attempt, "changed_files": changed, "diffs": diffs, "validation": validation.model_dump(mode="json")})
-                if validation.status == "syntax_only" or validation.passed or protected or attempt >= repair_limit:
+                if validation.status != "failed" or protected or attempt >= repair_limit:
                     break
                 repair_rounds += 1
                 tester_note = ("Use the recorded validation failure to guide the next repair."
@@ -201,7 +213,13 @@ class AgentForgeEngine:
                 )
                 await asyncio.to_thread(experiment.finish, first_pass_verified)
 
-        status = "error" if error else ("passed" if validation.status == "verified" else "unverified" if validation.status == "syntax_only" else "failed")
+        status = "error" if error else {
+            "verified": "passed",
+            "syntax_only": "unverified",
+            "unverified": "unverified",
+            "failed": "failed",
+            "error": "error",
+        }[validation.status]
         report = RunReport(
             run_id=run_id, request=request, status=status, started_at=started,
             finished_at=datetime.now(timezone.utc), workspace=str(workspace_path.resolve()),
@@ -218,6 +236,7 @@ class AgentForgeEngine:
                 "baseline_status": baseline_check.status if baseline_check is not None else None,
                 "baseline_pytest_exit_code": baseline_pytest_exit_code,
                 "exposure_queued": exposed,
+                "first_pass_verified": first_pass_verified,
                 "first_attempt_seconds": first_attempt_seconds,
             }
         report.artifacts = write_reports(report, output_dir)

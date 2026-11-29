@@ -26,6 +26,8 @@ FIXTURE = Path(__file__).resolve().parents[1] / "examples" / "repair_target"
         ("direct", True, True, "fixed", "direct", "flagsmith",
          ["$flag_exposure", FIRST_PASS_EVENT]),
         ("direct", True, True, "retry", "direct", "flagsmith", ["$flag_exposure"]),
+        ("direct", True, True, "all_skipped", "direct", "flagsmith", ["$flag_exposure"]),
+        ("direct", True, True, "regression_skipped", "direct", "flagsmith", ["$flag_exposure"]),
         ("direct", True, True, "new_test", "direct", "flagsmith", ["$flag_exposure"]),
         ("direct", True, True, "already_green", "direct", "flagsmith", []),
         ("direct", True, True, "missing_tests", "direct", "flagsmith", []),
@@ -92,6 +94,14 @@ def test_planning_run(
         (fixture / "sample.py").write_text("def value():\n    return 2\n")
     if scenario == "missing_tests":
         shutil.rmtree(fixture / "tests")
+    if scenario in {"all_skipped", "regression_skipped"}:
+        test_path = fixture / "tests" / "test_sample.py"
+        test_path.write_text(
+            "import pytest\nfrom sample import value\ndef test_value():\n"
+            "    if value() == 2: pytest.skip('fixture unavailable')\n    assert value() == 2\n"
+            + ("def test_unrelated(): assert True\n" if scenario == "regression_skipped" else ""),
+            encoding="utf-8",
+        )
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         base_url = f"http://127.0.0.1:{server.server_port}/api/"
         worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
@@ -110,7 +120,10 @@ def test_planning_run(
             worker.join()
 
     assert requests == [{"identifier": subject, "traits": [], "transient": True}]
-    expected_status = {"new_test": "error", "missing_tests": "unverified"}
+    expected_status = {
+        "new_test": "error", "missing_tests": "unverified", "all_skipped": "unverified",
+        "regression_skipped": "unverified",
+    }
     assert report.status == expected_status.get(scenario, "passed"), report.error or report.validation.issues
     assert report.repair_rounds == int(scenario == "retry")
     assert ("Supervisor" in roles) == (strategy == "control")
@@ -119,6 +132,16 @@ def test_planning_run(
     assert assignment["strategy"] == strategy
     assert assignment["source"] == source
     assert assignment["exposure_queued"] is bool(expected_events)
+    assert assignment["first_pass_verified"] is (FIRST_PASS_EVENT in expected_events)
+    if scenario in {"fixed", "all_skipped", "regression_skipped"}:
+        markdown = Path(report.artifacts["markdown"]).read_text(encoding="utf-8")
+        assert "JUnit XML" in markdown
+    if scenario == "all_skipped":
+        assert "No tests passed" in report.validation.reason
+        assert report.validation.checks[-1].test_outcomes.passed == 0
+    if scenario == "regression_skipped":
+        assert report.validation.checks[-1].test_outcomes.passed == 1
+        assert "failed on the baseline" in report.validation.reason
     if scenario == "new_test":
         assert "Protected test" in report.error
         assert assignment["first_attempt_seconds"] is None

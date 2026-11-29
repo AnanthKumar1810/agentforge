@@ -45,7 +45,7 @@ def main():
                 tools[0].write_text("sample.py", f"def value(): return {developer_calls}\n")
             return f"Offline {name} response"
 
-        settings = Settings("offline-demo", root / "run-data", 1, 15, 1000, "unused", validator="local")
+        settings = Settings("offline-demo", demo_dir, 1, 15, 1000, "unused", validator="local")
         report = run_immediate(AgentForgeEngine(settings, agent_call=fake_agent).run(
             "Make value() return 2", source_repo=str(source), allow_local_execution=True))
         print(f"Status: {report.status}; attempts: {len(report.attempts)}; repairs: {report.repair_rounds}")
@@ -53,7 +53,7 @@ def main():
             print(f"Round {attempt['round']}: {attempt['validation']['status']}")
         print(f"Original source: {(source / 'sample.py').read_text().strip()}")
         print(f"Report: {report.artifacts['markdown']}")
-        # Keep evidence after the temporary fixture exits.
+        # Keep a convenient pointer to the saved run report.
         destination = demo_dir / "demo-report.md"
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(Path(report.artifacts["markdown"]).read_text(encoding="utf-8"), encoding="utf-8")

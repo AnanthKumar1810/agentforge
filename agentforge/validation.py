@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory, mkdtemp
+from contextlib import nullcontext
 import time
 import uuid
+from xml.etree import ElementTree
 
-from agentforge.models import ValidationCheck, ValidationSummary
+from agentforge.models import TestOutcomes, ValidationCheck, ValidationSummary
 
 MAX_OUTPUT_CHARS = 12_000
+MAX_JUNIT_BYTES = 8 * 1024 * 1024
 
 
 def _safe_env(workspace: Path) -> dict[str, str]:
@@ -54,62 +59,207 @@ def _run_check(name: str, command: list[str], cwd: Path, timeout_seconds: int, *
         )
 
 
-def _docker_command(root: Path, arguments: list[str]) -> tuple[list[str], str]:
+def _docker_command(root: Path, arguments: list[str], *, evidence: Path | None = None) -> tuple[list[str], str]:
     name = "agentforge-validation-" + uuid.uuid4().hex[:16]
+    evidence_mount = [
+        "--mount", f"type=bind,source={evidence},target=/evidence",
+    ] if evidence is not None else []
     return ([
         "docker", "run", "--rm", "--pull=never", "--name", name,
         "--network=none", "--read-only", "--cap-drop=ALL",
         "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=512m", "--cpus=1",
         "--user=65534:65534", "--tmpfs=/tmp:rw,nosuid,size=64m",
         "--mount", f"type=bind,source={root},target=/workspace,readonly",
+        *evidence_mount,
         "--workdir=/workspace", "--env=PYTHONPATH=/workspace:/workspace/src",
         "--env=PYTHONDONTWRITEBYTECODE=1", "--env=PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
         "agentforge-validator:py313", "python", *arguments,
     ], name)
 
 
+
+def _junit_cases(path: Path) -> list[ElementTree.Element]:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_JUNIT_BYTES:
+        raise ValueError("expected a regular JUnit file within the size limit")
+    with path.open("rb") as report:
+        data = report.read(MAX_JUNIT_BYTES + 1)
+    if len(data) > MAX_JUNIT_BYTES or b"<!DOCTYPE" in data.upper() or b"\x00" in data:
+        raise ValueError("unsupported JUnit XML")
+    root = ElementTree.fromstring(data)
+    suites = [root] if root.tag == "testsuite" else list(root) if root.tag == "testsuites" else []
+    if not suites or any(suite.tag != "testsuite" for suite in suites):
+        raise ValueError("expected JUnit test suites")
+    collected = []
+    for suite in suites:
+        cases = suite.findall("testcase")
+        expected = {
+            "tests": len(cases),
+            "errors": sum(case.find("error") is not None for case in cases),
+            "failures": sum(case.find("failure") is not None for case in cases),
+            "skipped": sum(case.find("skipped") is not None for case in cases),
+        }
+        if "tests" not in suite.attrib or any(
+            int(suite.attrib[label]) != count for label, count in expected.items()
+            if label in suite.attrib
+        ):
+            raise ValueError("JUnit suite counts do not match testcase records")
+        collected.extend(cases)
+    return collected
+
+
+def _case_outcome(case: ElementTree.Element) -> str:
+    for tag, outcome in (("error", "errors"), ("failure", "failed"), ("skipped", "skipped")):
+        if case.find(tag) is not None:
+            return outcome
+    return "passed"
+
+
+def _read_junit(path: Path) -> TestOutcomes:
+    counts = TestOutcomes()
+    for case in _junit_cases(path):
+        outcome = _case_outcome(case)
+        setattr(counts, outcome, getattr(counts, outcome) + 1)
+    return counts
+
+
+def _evidence_for_suite(validation: ValidationSummary) -> Path | None:
+    for check in reversed(validation.checks):
+        if check.name in {"pytest", "pytest-full"} and check.evidence_path:
+            return Path(check.evidence_path)
+    return None
+
+
+def _regression_tests_passed(before: ValidationSummary, after: ValidationSummary) -> bool:
+    """Require each previously failing case to appear as passed in the full suite."""
+    baseline = _evidence_for_suite(before)
+    repaired = _evidence_for_suite(after)
+    if baseline is None or repaired is None:
+        return False
+    try:
+        failed = _junit_ids(baseline, "failed")
+        passing = _junit_ids(repaired, "passed")
+    except (OSError, KeyError, ValueError, ElementTree.ParseError):
+        return False
+    return bool(failed) and failed <= passing
+
+
+def _junit_ids(report: Path, outcome: str) -> set[tuple[str, str]]:
+    return {
+        (case.get("classname", ""), case.attrib["name"])
+        for case in _junit_cases(report) if _case_outcome(case) == outcome
+    }
+
+
+def _run_pytest(
+    name: str, root: Path, targets: list[str], timeout_seconds: int,
+    runner: str, evidence_dir: Path | None,
+) -> tuple[ValidationCheck, str]:
+    prefix = f"{name}-"
+    directory = (TemporaryDirectory(prefix=prefix) if evidence_dir is None
+                 else nullcontext(mkdtemp(prefix=prefix, dir=evidence_dir)))
+    with directory as staging:
+        folder = Path(staging).resolve()
+        result_path = folder / "results.xml"
+        if runner == "docker":
+            # The validator's unprivileged UID writes only into this fresh bind mount.
+            folder.chmod(0o777)
+            paths = ["/workspace" if path == "." else "/workspace/" + path for path in targets]
+            command, container = _docker_command(
+                root, ["-m", "pytest", "-q", "-p", "no:cacheprovider", "--basetemp=/tmp/pytest",
+                       "--junitxml=/evidence/results.xml", "--", *paths], evidence=folder,
+            )
+            try:
+                check = _run_check(name, command, root, timeout_seconds, container_name=container)
+            finally:
+                folder.chmod(0o700)
+        else:
+            check = _run_check(
+                name, [sys.executable, "-m", "pytest", "-q", f"--junitxml={result_path}", "--",
+                       *targets], root, timeout_seconds,
+            )
+        try:
+            counts = _read_junit(result_path)
+        except (OSError, KeyError, ValueError, ElementTree.ParseError) as exc:
+            check.reason = f"Missing or invalid pytest evidence: {exc}"
+            check.passed = False
+            return check, "error"
+        check.test_outcomes = counts
+        if evidence_dir is not None:
+            check.evidence_path = str(result_path)
+
+    check.passed = False
+    total = counts.passed + counts.skipped + counts.failed + counts.errors
+    if check.exit_code not in {0, 1, 5} or counts.errors:
+        check.reason = "Pytest did not complete successfully or reported test execution errors."
+        return check, "error"
+    if check.exit_code == 1 and counts.failed:
+        check.reason = "One or more tests failed."
+        return check, "failed"
+    if check.exit_code == 5 and total == counts.skipped:
+        check.reason = (
+            "No tests were collected. Pytest recorded collection-time skips."
+            if counts.skipped else "No tests were collected."
+        )
+        return check, "unverified"
+    if check.exit_code != 0 or counts.failed or total == 0:
+        check.reason = "Pytest exit code and test evidence disagree."
+        return check, "error"
+    if counts.passed == 0:
+        check.reason = "All tests were skipped or expected to fail. No tests passed."
+        return check, "unverified"
+    check.reason = "At least one test passed and no tests failed."
+    check.passed = True
+    return check, "verified"
+
+
 def validate_workspace(workspace: Path, *, timeout_seconds: int = 90,
-                       selected_tests: list[str] | None = None, runner: str = "local") -> ValidationSummary:
+                       selected_tests: list[str] | None = None, runner: str = "local",
+                       evidence_dir: Path | None = None,
+                       failed_baseline: ValidationSummary | None = None) -> ValidationSummary:
     if runner not in {"local", "docker"}:
         raise ValueError("runner must be local or docker")
     root = workspace.resolve()
     started = time.monotonic()
-    # Parse source without importing it or writing bytecode.
     syntax = ["-c", "import ast,pathlib; [ast.parse(p.read_text(encoding='utf-8'), filename=str(p)) for p in pathlib.Path('.').rglob('*.py')]"]
     if runner == "docker":
         command, container = _docker_command(root, syntax)
-        checks = [_run_check("python-syntax", command, root, timeout_seconds, container_name=container)]
+        syntax_check = _run_check("python-syntax", command, root, timeout_seconds, container_name=container)
     else:
-        checks = [_run_check("python-syntax", [sys.executable, *syntax], root, timeout_seconds)]
-    tests_exist = any(root.rglob("test_*.py")) or any(root.rglob("*_test.py"))
-    issues: list[str] = []
-    targets = (selected_tests or ["."]) if tests_exist else []
-    if tests_exist and checks[0].passed:
-        if runner == "docker":
-            paths = ["/workspace/" + path if path != "." else "/workspace" for path in targets]
-            command, container = _docker_command(root, ["-m", "pytest", "-q", "-p", "no:cacheprovider", "--basetemp=/tmp/pytest", *paths])
-            checks.append(_run_check("pytest", command, root, timeout_seconds, container_name=container))
-        else:
-            checks.append(_run_check("pytest", [sys.executable, "-m", "pytest", "-q", *targets], root, timeout_seconds))
-        if selected_tests:
-            if runner == "docker":
-                command, container = _docker_command(root, ["-m", "pytest", "-q", "-p", "no:cacheprovider", "--basetemp=/tmp/pytest", "/workspace"])
-                checks.append(_run_check("pytest-full", command, root, timeout_seconds, container_name=container))
-            else:
-                checks.append(_run_check("pytest-full", [sys.executable, "-m", "pytest", "-q"], root, timeout_seconds))
-        if checks[-1].exit_code == 5:
-            issues.append("pytest found no tests to run")
-    elif tests_exist:
-        issues.append("Syntax check failed; pytest was skipped")
+        syntax_check = _run_check("python-syntax", [sys.executable, *syntax], root, timeout_seconds)
+    checks = [syntax_check]
+    targets: list[str] = []
+    if not syntax_check.passed:
+        status = "failed" if syntax_check.exit_code == 1 else "error"
+        reason = "Syntax check failed; pytest was skipped."
+    elif not any(root.rglob("test_*.py")) and not any(root.rglob("*_test.py")):
+        status, reason = "syntax_only", "No test files found; pytest was skipped."
     else:
-        issues.append("No test files found; pytest was skipped")
-    issues.extend(
-        f"{check.name} failed (exit={check.exit_code}): {check.output[-1800:]}"
+        targets = selected_tests or ["."]
+        if evidence_dir is not None:
+            evidence_dir.mkdir(parents=True, exist_ok=True)
+        results = [_run_pytest("pytest", root, targets, timeout_seconds, runner, evidence_dir)]
+        if selected_tests and results[0][1] != "error":
+            results.append(_run_pytest("pytest-full", root, ["."], timeout_seconds, runner, evidence_dir))
+        checks.extend(check for check, _ in results)
+        priority = {"verified": 0, "unverified": 1, "failed": 2, "error": 3}
+        limiting_check, status = max(results, key=lambda result: priority[result[1]])
+        reason = limiting_check.reason
+
+    issues = [
+        f"{check.name}: {check.reason or status} (exit={check.exit_code}): {check.output[-1800:]}"
         for check in checks if not check.passed
+    ]
+    if status == "syntax_only":
+        issues.append(reason)
+    summary = ValidationSummary(
+        passed=status == "verified", checks=checks, issues=issues, status=status, reason=reason,
+        selected_tests=targets, duration_seconds=round(time.monotonic() - started, 3),
     )
-    return ValidationSummary(
-        passed=tests_exist and all(check.passed for check in checks), checks=checks, issues=issues,
-        status=("verified" if tests_exist and all(check.passed for check in checks) else "syntax_only" if not tests_exist and all(check.passed for check in checks) else "failed"),
-        selected_tests=targets,
-        duration_seconds=round(time.monotonic() - started, 3),
-    )
+    if summary.passed and failed_baseline is not None:
+        if not _regression_tests_passed(failed_baseline, summary):
+            summary.passed = False
+            summary.status = "unverified"
+            summary.reason = "Not every testcase that failed on the baseline was recorded as passed."
+            summary.issues.append(summary.reason)
+    return summary

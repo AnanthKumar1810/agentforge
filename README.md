@@ -20,8 +20,17 @@ the run report. To qualify for exposure, a separate copy of the starting
 repository must run its maintained pytest suite and return a failing test
 (exit code 1). Already-green suites, missing tests, and pytest collection errors
 stay outside the measured cohort. An exposed run emits `agentforge_first_pass_verified`
-only when attempt zero contains a patch and the full maintained suite passes.
+only when attempt zero contains a patch, the full maintained suite passes,
+and every testcase that failed on the baseline is recorded as passed.
 This adds one baseline test run to each assigned experiment repair.
+
+Validation reads a fresh pytest JUnit XML file for every suite invocation.
+At least one testcase must pass without any failed cases or execution errors
+for a suite to verify. All-skipped and no-collection runs are unverified.
+Missing or invalid JUnit evidence, timeouts, and execution errors produce
+a validation error. JSON and Markdown reports include counts, reasons, and
+paths to retained evidence for each tested attempt. Test coverage still
+determines which behaviors the verification establishes.
 
 ### Setup
 

@@ -7,12 +7,22 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
+class TestOutcomes(BaseModel):
+    passed: int = 0
+    skipped: int = 0
+    failed: int = 0
+    errors: int = 0
+
+
 class ValidationCheck(BaseModel):
     name: str
     passed: bool
     duration_seconds: float = 0.0
     exit_code: int | None = None
     output: str = ""
+    reason: str | None = None
+    test_outcomes: TestOutcomes | None = None
+    evidence_path: str | None = None
 
 
 class ValidationSummary(BaseModel):
@@ -20,7 +30,8 @@ class ValidationSummary(BaseModel):
     checks: list[ValidationCheck] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)
     duration_seconds: float = 0.0
-    status: Literal["verified", "syntax_only", "failed"] = "failed"
+    status: Literal["verified", "syntax_only", "unverified", "failed", "error"] = "failed"
+    reason: str | None = None
     selected_tests: list[str] = Field(default_factory=list)
 
 
