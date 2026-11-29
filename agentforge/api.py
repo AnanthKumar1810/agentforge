@@ -134,7 +134,10 @@ async def get_run(run_id: str) -> RunReport:
     path = _report_path(run_id)
     if path is None:
         raise HTTPException(status_code=404, detail="Run not found")
-    return RunReport.model_validate_json(path.read_text(encoding="utf-8"))
+    try:
+        return RunReport.model_validate_json(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail="Saved run report is unreadable") from exc
 
 
 @app.get("/history", dependencies=[Depends(require_token)])
@@ -146,13 +149,22 @@ def run_history() -> list[dict]:
              for root in roots if root.is_dir()
              for item in root.iterdir()
              if item.is_dir() and re.fullmatch(r"[0-9a-f]{32}", item.name))
-    recent = sorted((path for path in paths if path.is_file()),
-                    key=lambda path: path.stat().st_mtime, reverse=True)[:50]
+    dated_paths = []
+    for path in paths:
+        try:
+            if path.is_file():
+                dated_paths.append((path.stat().st_mtime, path))
+        except OSError:
+            # A report may disappear while listing history.
+            continue
     result = []
-    for path in recent:
+    for _, path in sorted(dated_paths, reverse=True)[:50]:
         try:
             report = RunReport.model_validate_json(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            result.append({"run_id": path.parent.parent.name, "request": "Unreadable report",
+                           "status": "unreadable", "validation": None, "finished_at": None,
+                           "attempts": None, "model": None})
             continue
         result.append({"run_id": path.parent.parent.name, "request": report.request,
                        "status": report.status, "validation": report.validation.status,

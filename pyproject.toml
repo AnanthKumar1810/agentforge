@@ -21,7 +21,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-all = ["crewai>=0.100", "beeai-framework>=0.1.0", "mcp[cli]>=1.2"]
+all = [
+  "crewai>=0.100",
+  "beeai-framework>=0.1.0",
+  "mcp[cli]>=1.30,<2",
+  "pytest>=8.0",
+  "pytest-asyncio>=0.24",
+  "httpx>=0.27",
+]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.24", "httpx>=0.27", "ruff>=0.6"]
 
 [project.scripts]

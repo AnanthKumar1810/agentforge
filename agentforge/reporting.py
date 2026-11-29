@@ -3,6 +3,7 @@
 from __future__ import annotations
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from agentforge.models import RunReport
 
 
@@ -25,7 +26,6 @@ def write_reports(report: RunReport, output_dir: Path) -> dict[str, str]:
     json_path = output_dir / "report.json"
     markdown_path = output_dir / "report.md"
     report.artifacts = {"json": str(json_path.resolve()), "markdown": str(markdown_path.resolve())}
-    json_path.write_text(json.dumps(report.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     lines = [
         "# AgentForge run report", "", f"- Run ID: {report.run_id}",
         f"- Status: {report.status}", f"- Started: {report.started_at.isoformat()}",
@@ -79,5 +79,16 @@ def write_reports(report: RunReport, output_dir: Path) -> dict[str, str]:
     lines += ["## Model review (interpretation, not validation evidence)", "", report.review or "(No review output)", ""]
     if report.error:
         lines += ["## Error", "", report.error, ""]
-    markdown_path.write_text("\n".join(lines), encoding="utf-8")
+    # Stage both complete files on the same filesystem before publishing either.
+    with TemporaryDirectory(prefix=".report-", dir=output_dir) as staging:
+        staged = Path(staging)
+        staged_json = staged / json_path.name
+        staged_markdown = staged / markdown_path.name
+        staged_json.write_text(
+            json.dumps(report.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        staged_markdown.write_text("\n".join(lines), encoding="utf-8")
+        staged_markdown.replace(markdown_path)
+        staged_json.replace(json_path)
     return report.artifacts

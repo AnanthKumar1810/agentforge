@@ -46,8 +46,9 @@ def main() -> None:
             import uvicorn
             uvicorn.run("agentforge.api:app", host=args.host, port=args.port, reload=False); return
         if args.command == "a2a":
-            import uvicorn
-            uvicorn.run("agentforge.protocols.a2a_server:app", host=args.host, port=args.port); return
+            from agentforge.protocols.a2a_server import run_server
+            run_server(args.host, args.port)
+            return
         if args.command == "mcp":
             os.environ["AGENTFORGE_MCP_HOST"] = args.host; os.environ["AGENTFORGE_MCP_PORT"] = str(args.port)
             from agentforge.protocols.mcp_server import run_server

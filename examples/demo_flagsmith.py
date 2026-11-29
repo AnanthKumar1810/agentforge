@@ -50,12 +50,20 @@ def main() -> None:
     assignment = report.metadata.get("planning_experiment", {})
     print(f"Planning   {assignment.get('strategy')} ({assignment.get('source')})")
     print(f"Experiment {assignment.get('experiment_id')}")
+    print(f"Exposure queued: {bool(assignment.get('exposure_queued'))}")
+    print(f"First-pass event eligible: {bool(assignment.get('first_pass_verified'))}")
+    print("Warehouse ingestion: unconfirmed. Check the Flagsmith results for this run.")
+    print(f"Run ID        {report.run_id}")
     print(f"Model calls   {' → '.join(roles)} [scripted]")
     print(f"Validation    {report.validation.status} [actual maintained pytest]")
     print(f"Attempts      {len(report.attempts)}")
     print(f"Report        {report.artifacts['markdown']}")
-    if report.status != "passed" or assignment.get("source") != "flagsmith":
-        raise SystemExit(1)
+    if assignment.get("experiment_id") is None:
+        raise SystemExit("NOT ENROLLED — this run did not exercise the experiment.")
+    if (report.status != "passed" or not assignment.get("exposure_queued")
+            or not assignment.get("first_pass_verified")):
+        raise SystemExit("EXPERIMENT INCOMPLETE — expected exposure and first-pass evidence.")
+
 
 
 if __name__ == "__main__":

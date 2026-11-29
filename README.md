@@ -78,8 +78,9 @@ assigned strategy, model roles, validation status, and report location.
 Each invocation generates a fresh demo identity unless you pass
 `--identity <uuid-v4-hex>`. Reuse an identity to verify stable allocation.
 The demo creates synthetic experiment traffic, so use a dedicated environment.
-Give the warehouse time to ingest the events, then refresh the results in
-Flagsmith. A few fixture runs show the wiring and cannot establish a winner.
+The command exits nonzero if the identity is unenrolled or expected event
+evidence is missing. A zero exit reports local eligibility and queueing.
+Confirm ingestion in Flagsmith after the warehouse has processed the events. A few fixture runs show the wiring and cannot establish a winner.
 
 For a regular repair, configure a model and validator as described below.
 In the dashboard, load the configuration with your API token and select
@@ -247,7 +248,7 @@ This is a prototype A2A-style facade. Client conformance and authentication have
 python -m agentforge.protocols.mcp_server
 ```
 
-It exposes workspace tools at `http://127.0.0.1:8001/mcp` by default. This optional endpoint has no authentication layer; keep it bound to localhost.
+It exposes task submission and saved-report tools at `http://127.0.0.1:8001/mcp` by default. This optional endpoint has no authentication layer; keep it bound to localhost.
 
 ## Run tests
 

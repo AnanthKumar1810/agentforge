@@ -77,3 +77,54 @@ def test_saved_run_history_and_report_download(tmp_path, monkeypatch):
     assert download.status_code == 200
     assert "AgentForge run report" in download.text
     assert client.get("/runs/../report.md", headers=auth).status_code != 200
+
+
+def test_history_keeps_corrupt_report_and_atomic_staging_preserves_good_report(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    import pytest
+
+    from agentforge.models import RunReport, ValidationSummary
+    from agentforge.reporting import write_reports
+
+    monkeypatch.setenv("AGENTFORGE_API_TOKEN", "audit-token")
+    monkeypatch.setenv("AGENTFORGE_DATA_DIR", str(tmp_path))
+    now = datetime.now(timezone.utc)
+    good, corrupt = "a" * 32, "b" * 32
+    output = tmp_path / "runs" / good / "artifacts"
+    report = RunReport(run_id=good, request="Saved report", status="unverified",
+                       started_at=now, finished_at=now, workspace=str(tmp_path),
+                       validation=ValidationSummary(passed=False, status="unverified"))
+    artifacts = write_reports(report, output)
+    originals = {Path(path): Path(path).read_bytes() for path in artifacts.values()}
+    broken = tmp_path / "runs" / corrupt / "artifacts" / "report.json"
+    broken.parent.mkdir(parents=True)
+    broken.write_text("{", encoding="utf-8")
+
+    original_write = Path.write_text
+
+    def interrupted_write(path, data, *args, **kwargs):
+        if path.name == "report.md" and path.parent.name.startswith(".report-"):
+            original_write(path, data[:10], *args, **kwargs)
+            raise OSError("simulated interrupted write")
+        return original_write(path, data, *args, **kwargs)
+
+    report.request = "Update interrupted"
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", interrupted_write)
+        with pytest.raises(OSError, match="simulated interrupted write"):
+            write_reports(report, output)
+    assert {path: path.read_bytes() for path in originals} == originals
+    assert sorted(p.name for p in output.iterdir()) == ["report.json", "report.md"]
+
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer audit-token"}
+    history = client.get("/history", headers=headers)
+    assert history.status_code == 200
+    by_id = {row["run_id"]: row for row in history.json()}
+    assert by_id[good]["request"] == "Saved report"
+    assert by_id[corrupt]["status"] == "unreadable"
+    response = client.get(f"/runs/{corrupt}", headers=headers)
+    assert response.status_code == 409 and response.json() == {"detail": "Saved run report is unreadable"}
+    assert client.get(f"/runs/{good}/report.md", headers=headers).content == originals[output / "report.md"]

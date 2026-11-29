@@ -1,6 +1,5 @@
 """MCP task/report tools using the Python MCP SDK streamable HTTP transport."""
 from __future__ import annotations
-import asyncio
 import os
 from agentforge.config import Settings
 from agentforge.engine import AgentForgeEngine
@@ -14,9 +13,10 @@ def create_server():
     server = FastMCP("AgentForge")
 
     @server.tool()
-    def submit_software_task(request: str, use_crewai: bool = False, use_beeai: bool = False) -> str:
+    async def submit_software_task(request: str, use_crewai: bool = False, use_beeai: bool = False) -> str:
         """Submit a software task and return the structured run report."""
-        return asyncio.run(AgentForgeEngine().run(request, use_crewai=use_crewai, use_beeai=use_beeai)).model_dump_json(indent=2)
+        report = await AgentForgeEngine().run(request, use_crewai=use_crewai, use_beeai=use_beeai)
+        return report.model_dump_json(indent=2)
 
     @server.tool()
     def read_run_report(run_id: str) -> str:
