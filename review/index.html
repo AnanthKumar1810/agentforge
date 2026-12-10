@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentForge · Project review</title>
+<style>
+  :root { color-scheme: dark; --accent: #a7a2ff; --text: #f7f8fd; --muted: #b7c0d3; --line: #363f55; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; color: var(--text); background: radial-gradient(ellipse at 78% 0%, color-mix(in srgb, var(--accent) 15%, #101523), #101523 57%); font: 1rem/1.6 "Segoe UI", system-ui, sans-serif; }
+  main { width: min(100% - 2rem, 68rem); margin-inline: auto; padding-block: clamp(2rem, 7vw, 6rem) 3rem; }
+  header { max-width: 50rem; }
+  .kind { color: var(--accent); font-size: .83rem; font-weight: 700; letter-spacing: .06em; }
+  h1 { margin: .3rem 0; font-size: clamp(2.65rem, 9vw, 6rem); line-height: 1.06; letter-spacing: -.055em; overflow-wrap: anywhere; }
+  header > p:last-child { max-width: 37rem; color: var(--muted); font-size: clamp(1.1rem, 2vw, 1.36rem); }
+  .layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; gap: 1rem; margin-block-start: 2.25rem; }
+  section, aside { background: #191f30; border: 1px solid var(--line); border-radius: 1.2rem; padding: clamp(1rem, 3vw, 2rem); }
+  fieldset { margin: 0 0 1.5rem; padding: 0; border: 0; display: flex; flex-wrap: wrap; gap: .5rem; }
+  legend { padding: 0 0 .55rem; font-weight: 700; }
+  label { display: inline-flex; gap: .4rem; align-items: center; min-height: 2.75rem; padding: .35rem .65rem; border: 1px solid var(--line); border-radius: .55rem; cursor: pointer; }
+  label:has(:checked) { border-color: var(--accent); }
+  input { accent-color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+  [hidden] { display: none; }
+  h2 { margin: 0 0 .7rem; font-size: 1.55rem; line-height: 1.2; }
+  .result { display: inline-block; margin: 0 0 .55rem; color: var(--accent); font-size: .88rem; font-weight: 700; }
+  dl, dd { margin: 0; }
+  dl > div { padding: .8rem 0; border-bottom: 1px solid var(--line); }
+  dl > div:last-child { border: 0; padding-bottom: 0; }
+  dt { font-weight: 700; }
+  dd, aside p { color: var(--muted); }
+  aside ul { margin: 0; padding-inline-start: 1.1rem; }
+  aside li + li { margin-block-start: .75rem; }
+  a { color: var(--accent); text-underline-offset: .18em; overflow-wrap: anywhere; }
+  @media (max-width: 48rem) { .layout { grid-template-columns: 1fr; } }
+</style>
+<main>
+  <header><p class="kind">Code repair &amp; verification</p><h1>AgentForge</h1><p>Follow an AI-assisted repair from a failing baseline to a validator verdict.</p></header>
+  <div class="layout">
+    <section aria-label="Example cases">
+      <fieldset><legend>Walk through a case</legend><label><input type="radio" name="case" value="0" checked>Repair succeeds</label><label><input type="radio" name="case" value="1">Validation fails</label></fieldset>
+      <div aria-live="polite"><article id="case-0"><p class="result">PASS · Fixture repaired</p><h2>Repair succeeds</h2><dl><div><dt>Input</dt><dd>A small Python repair fixture starts with a failing check.</dd></div><div><dt>Decision</dt><dd>The walkthrough uses scripted agent responses and runs the real validation pipeline.</dd></div><div><dt>What to inspect</dt><dd>Inspect the generated report to see the decision and validation evidence.</dd></div></dl></article><article id="case-1" hidden><p class="result">BLOCKED · Failing validation</p><h2>Validation fails</h2><dl><div><dt>Input</dt><dd>The candidate leaves the original regression in place.</dd></div><div><dt>Decision</dt><dd>A failed check remains visible even when a suggested patch is available.</dd></div><div><dt>What to inspect</dt><dd>Review the failure output and retry budget before treating a patch as ready.</dd></div></dl></article></div>
+    </section>
+    <aside><h2>Project evidence</h2><p>These examples illustrate the workflow. Follow the repository sources for implementation and measured results.</p><ul><li><a href="../docs/COMPETITION_DEMO.md">Competition walkthrough <span aria-hidden="true">↗</span></a></li><li><a href="../docs/REPOSITORY_BENCHMARK.md">Pinned benchmark <span aria-hidden="true">↗</span></a></li><li><a href="../examples/demo_repair.py">Offline demo source <span aria-hidden="true">↗</span></a></li></ul></aside>
+  </div>
+</main>
+<script>
+  const cases = document.querySelectorAll('[name="case"]');
+  for (const choice of cases) {
+    choice.addEventListener('change', () => {
+      for (const option of cases) {
+        document.getElementById('case-' + option.value).hidden = !option.checked;
+      }
+    });
+  }
+</script>
+</html>

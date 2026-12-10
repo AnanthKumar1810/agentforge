@@ -1,5 +1,13 @@
 # AgentForge
 
+## Review the project
+
+Follow an AI-assisted repair from a failing baseline to a validator verdict.
+
+**Try it.** In a Python 3.11–3.13 environment, run `python -m pip install -e .` and `python -m examples.demo_repair` from the repository root. Inspect `.agentforge-data/demo-report.md`. The walkthrough uses scripted agent responses.
+
+For a browser-only walkthrough, clone or download the repository and open [`review/index.html`](review/index.html). The example cases require no account or API key.
+
 AgentForge is a reference implementation of an agentic software-engineering system. It deliberately combines deterministic orchestration with specialized AI agents instead of turning the entire application into one uncontrolled autonomous loop.
 
 ## Competition evidence (November 1, 2026)
